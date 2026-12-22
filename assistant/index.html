@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Slurm desk · Omarchy</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#e6e9ed;background:#101419;font:16px/1.55 system-ui,sans-serif}
+main{max-width:970px;margin:auto;padding:32px 24px}
+header,.line{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+header{border-bottom:1px solid #31383f;padding-bottom:15px}
+strong{font-weight:650}small,.muted{color:#a6b2bc;font-size:14px}
+small,#fresh,.label,.unit{font:13px/1.5 ui-monospace,monospace}
+#fresh{color:#a9dfb9}#fresh.bad{color:#ffbf85}
+h1{font-size:clamp(25px,4vw,37px);font-weight:580;letter-spacing:-1px;margin:30px 0 16px}
+section{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid #31383f;border-radius:10px;background:#171d23}
+article{padding:19px 18px}article+article{border-left:1px solid #31383f}
+.label{color:#9caebb;display:block;margin-bottom:6px}b{font-size:23px;font-weight:540;line-height:1.2}.unit{color:#9caebb}
+ul{margin:15px 0 30px;font-size:14px;padding-left:21px;color:#becbd5}li::marker{color:#9dd8bf}
+h2{font-size:21px;font-weight:570;margin:0}
+p{margin:6px 0 16px}
+button,textarea{font:inherit}
+button{cursor:pointer;font-size:14px;border:1px solid #3a454f;background:#161c21;color:#dfe8ea;padding:8px 14px;border-radius:7px}
+button:hover,textarea:focus{border-color:#99d8bb;outline:none}
+#send{background:#b4efcd;color:#15251d;font-weight:680;border:0;padding:10px 25px}
+#send:disabled{opacity:.5}
+form{background:#1b2127;border:1px solid #34414d;border-radius:10px;padding:15px;margin:13px 0 20px}
+textarea{width:100%;resize:vertical;min-height:82px;padding:4px;border:0;background:transparent;color:#f1f5fa}
+textarea:focus-visible,button:focus-visible{outline:2px solid #b4efcd;outline-offset:3px}
+#ans{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;color:#e2ecef}
+#asked{color:#b4efcd;font-weight:600;overflow-wrap:anywhere}
+.choices{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:630px){main{padding:20px 14px}section{grid-template-columns:1fr 1fr}article{padding:13px}article:nth-child(3){border-left:0}article:nth-child(n+3){border-top:1px solid #31383f}}
+</style>
+<main>
+<header><strong>Slurm desk <small> / Omarchy</small></strong><span id="fresh">Connecting…</span></header>
+<h1>Workstation status</h1>
+<section>
+<article><span class="label">GPU worker</span><b id="worker">—</b></article>
+<article><span class="label">Free VRAM</span><b id="mem">—</b> <span class="unit">GiB</span></article>
+<article><span class="label">Running jobs</span><b id="running">—</b></article>
+<article><span class="label">Pending jobs</span><b id="pending">—</b></article>
+</section>
+<ul id="checks"></ul>
+<div class="line"><h2>Ask the lab assistant</h2><small>Qwen3 4B · local CPU</small></div>
+<p class="muted">Each question starts fresh. The assistant can explain status and draft scripts. Only you can run them.</p>
+<div class="choices">
+<button>Why might jobs be waiting?</button>
+<button>Write a one-GPU batch script</button>
+<button>What should I check first?</button>
+</div>
+<form>
+<textarea required maxlength="1800" id="q" aria-label="Your question" placeholder="Ask about Slurm, GPU usage, or a command…"></textarea>
+<div class="line"><small>Keep passwords and private data out of prompts.</small><button id="send" type="submit">Ask</button></div>
+</form>
+<div aria-live="polite"><div id="asked"></div><p id="ans"></p></div>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+if (location.hash) {sessionStorage.setItem('key', location.hash.slice(1));history.replaceState(null,'','/')}
+const headers={'Authorization':'Bearer '+(sessionStorage.getItem('key')||''),'Content-Type':'application/json'};
+async function api(url,data){
+ const r=await fetch(url,{headers,method:data?'POST':'GET',body:data?JSON.stringify(data):undefined});
+ const j=await r.json(); if(!r.ok) throw new Error(j.error||'Connection failed');return j;
+}
+function show(s){
+ el('fresh').className=s.fresh?'':'bad';
+ el('fresh').textContent=s.fresh?'Sampled '+s.age+'s ago':'Status unavailable';
+ el('worker').textContent=s.worker?.state??'—';
+ el('mem').textContent=s.gpu?(s.gpu.free_MiB/1024).toFixed(1):'—';
+ el('running').textContent=s.jobs?(s.jobs.states.RUNNING||0):'—';
+ el('pending').textContent=s.jobs?(s.jobs.states.PENDING||0):'—';
+ el('checks').replaceChildren(...s.checks.map(t=>{const li=document.createElement('li');li.textContent=t;return li}));
+}
+async function refresh(){try{show(await api('/status'))}catch(e){show({checks:[e.message]})}}
+refresh();setInterval(refresh,15000);
+document.querySelectorAll('.choices button').forEach(b=>b.onclick=()=>{el('q').value=b.textContent;el('q').focus()});
+document.querySelector('form').onsubmit=async e=>{
+ e.preventDefault();if(el('send').disabled)return;
+ const question=el('q').value.trim();if(!question)return;
+ el('send').disabled=true;el('asked').textContent=question;el('ans').textContent='Generating locally…';
+ try{el('ans').textContent=(await api('/ask',{question})).answer;el('q').value=''}
+ catch(err){el('ans').textContent=err.message}
+ finally{el('send').disabled=false}
+};
+</script>
+</html>

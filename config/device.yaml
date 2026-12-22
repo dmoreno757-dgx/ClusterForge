@@ -1,0 +1,9 @@
+# Dedicated one-node cluster. No feature-discovery daemon is needed.
+affinity: null
+runtimeClassName: nvidia
+deviceListStrategy: envvar
+nfd:
+  enabled: false
+gfd:
+  enabled: false
+failOnInitError: true

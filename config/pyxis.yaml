@@ -1,0 +1,10 @@
+# Optional overlay for an idle lab only. Keep the existing gpu NodeSet.
+configFiles:
+  plugstack.conf: |
+    include /usr/share/pyxis/*
+nodesets:
+  gpu:
+    slurmd:
+      image:
+        repository: ghcr.io/slinkyproject/slurmd-pyxis
+        tag: 26.05-ubuntu26.04

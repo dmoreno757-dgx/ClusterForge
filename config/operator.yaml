@@ -1,0 +1,7 @@
+# Use the chart's own webhook certificate on this private lab.
+certManager:
+  enabled: false
+operator:
+  namespaces: slurm
+webhook:
+  namespaces: slurm

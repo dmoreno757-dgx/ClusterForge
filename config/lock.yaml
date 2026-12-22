@@ -1,0 +1,13 @@
+# The model is pulled before this policy is applied. Loopback within the Pod
+# still works. Kubernetes port-forward connects via the Pod network namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: local-only
+  namespace: hpc-chat
+spec:
+  podSelector:
+    matchLabels: {app: desk}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []

@@ -1,0 +1,57 @@
+# One Kubernetes allocation, one Slurm GRES. The display still shares physical VRAM.
+configFiles:
+  gres.conf: |
+    AutoDetect=nvidia
+controller:
+  persistence:
+    enabled: true
+    storageClassName: local-path
+    resources:
+      requests:
+        storage: 2Gi
+  extraConfMap:
+    GresTypes: gpu
+    SelectType: select/cons_tres
+    SelectTypeParameters: CR_CPU_Memory
+nodesets:
+  gpu:
+    replicas: 1
+    partition:
+      enabled: true
+      configMap:
+        Default: "YES"
+        MaxTime: "02:00:00"
+    extraConfMap:
+      Gres: ["gpu:1"]
+    podSpec:
+      runtimeClassName: nvidia
+      volumes:
+        - name: work
+          persistentVolumeClaim:
+            claimName: hpc-work
+    slurmd:
+      resources:
+        requests:
+          cpu: "4"
+          memory: 6Gi
+        limits:
+          cpu: "8"
+          memory: 12Gi
+          nvidia.com/gpu: 1
+      volumeMounts:
+        - name: work
+          mountPath: /work
+accounting:
+  enabled: false
+loginsets: {}
+extraObjects:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: hpc-work
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: local-path
+      resources:
+        requests:
+          storage: 8Gi

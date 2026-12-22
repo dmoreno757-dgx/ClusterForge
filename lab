@@ -1,0 +1,280 @@
+#!/usr/bin/env bash
+# Run as your normal workstation account. Only the new K3s service needs sudo.
+set -euo pipefail
+umask 077
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-hpc"
+version='v1.36.8+k3s1'
+installer_hash=46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad
+slinky=1.3.0
+nvdp=0.20.0
+charts=oci://ghcr.io/slinkyproject/charts
+model=qwen3:4b-instruct-2507-q4_K_M
+export KUBECONFIG="${LAB_KUBECONFIG:-$state/config}"
+unset HELM_KUBECONTEXT HELM_KUBEAPISERVER HELM_KUBETOKEN HELM_KUBECAFILE HELM_KUBEINSECURE_SKIP_TLS_VERIFY
+export PYTHONDONTWRITEBYTECODE=1
+fail() { echo "ERROR  $*" >&2; exit 1; }
+info() { printf '\n==> %s\n' "$*"; }
+need() { command -v "$1" >/dev/null || fail "Missing $1. See prerequisites in README.md."; }
+k() { kubectl --kubeconfig "$KUBECONFIG" "$@"; }
+sl() { k -n slurm exec -i slurm-controller-0 -c slurmctld -- "$@"; }
+doctor() {
+  local tool ram gpus
+  printf 'Host    %s  %s logical CPUs\n' "$(uname -smr)" "$(nproc)"
+  grep '^PRETTY_NAME=' /etc/os-release || true
+  ram=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo)
+  printf 'RAM     %s MiB\n' "$ram"
+  (( ram >= 15000 )) || echo 'Caution  Limited memory. Try ./lab core first and monitor RAM.'
+  df -h / | tail -1
+  [[ -e /sys/fs/cgroup/cgroup.controllers ]] || echo 'Check cgroup v2 before setup.'
+  for tool in nvidia-smi nvidia-container-runtime nvidia-ctk kubectl helm python3 curl gcc k3s; do
+    printf '%-26s' "$tool"
+    command -v "$tool" || echo 'absent'
+  done
+  if command -v nvidia-smi >/dev/null; then
+    nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv || true
+    gpus=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU ' || true)
+    [[ $gpus == 1 ]] || echo 'This profile expects one NVIDIA GPU.'
+  fi
+  if command -v systemctl >/dev/null; then
+    echo "K3s service  $(systemctl is-active k3s 2>/dev/null || true)"
+  fi
+  [[ ! -f "$KUBECONFIG" ]] || echo "Lab kubeconfig exists at $KUBECONFIG"
+  echo 'No changes made. The core install expects a healthy driver and cgroup v2.'
+}
+prereqs() {
+  local tool
+  (( EUID != 0 )) || fail "Use your normal account. The installer calls sudo where required."
+  [[ $(uname -m) == x86_64 && $(uname -s) == Linux ]] || fail 'This kit targets x86_64 Linux.'
+  [[ -f /sys/fs/cgroup/cgroup.controllers ]] || fail 'cgroup v2 is required.'
+  for tool in nvidia-smi nvidia-container-runtime kubectl helm python3 curl sha256sum; do need "$tool"; done
+  [[ $(nvidia-smi -L | grep -c '^GPU ') == 1 ]] || fail 'Expected exactly one usable NVIDIA GPU. Check nvidia-smi.'
+  [[ $KUBECONFIG == /* && $KUBECONFIG != *:* ]] || fail 'Use one absolute LAB_KUBECONFIG path.'
+}
+copy_config() {
+  local t
+  t=$(mktemp "$state/config.XXXXXXXX")
+  # Output file belongs to the caller, only input needs root.
+  # shellcheck disable=SC2024
+  if sudo cat /etc/rancher/k3s/k3s.yaml > "$t" && [[ -s "$t" ]]; then
+    chmod 600 "$t"; mv -f -- "$t" "$state/config"
+  else
+    rm -f -- "$t"; fail 'Could not read local K3s configuration. Check sudo systemctl status k3s.'
+  fi
+}
+bootstrap() {
+  local installer
+  prereqs
+  mkdir -p "$state"
+  if [[ -n ${LAB_KUBECONFIG:-} ]]; then
+    [[ -s $KUBECONFIG ]] || fail 'LAB_KUBECONFIG must point to an existing dedicated local lab cluster.'
+    return
+  fi
+  if [[ -s "$state/config" ]]; then return; fi
+  need sudo; need systemctl
+  if [[ -f "$state/installed" ]] && sudo test -s /etc/rancher/k3s/k3s.yaml; then
+    copy_config; return
+  fi
+  if command -v k3s >/dev/null || systemctl cat k3s &>/dev/null || sudo test -e /etc/rancher/k3s || sudo test -e /var/lib/rancher/k3s || [[ -e /etc/kubernetes/admin.conf ]]; then
+    fail 'Existing Kubernetes installation detected. No changes. See the existing cluster section.'
+  fi
+  if [[ -n ${K3S_URL:-} || -n ${K3S_TOKEN:-} ]]; then fail 'Clear the K3S_URL and K3S_TOKEN environment first.'; fi
+  info "Installing a single local K3s systemd service ($version). No ingress or service load balancer."
+  installer=$(mktemp "$state/k3s-install.XXXXXXXX")
+  curl -fsSL --proto '=https' --retry 2 'https://raw.githubusercontent.com/k3s-io/k3s/v1.36.8%2Bk3s1/install.sh' -o "$installer"
+  printf '%s  %s\n' "$installer_hash" "$installer" | sha256sum -c -
+  # Official installer also verifies the binary against the release checksum.
+  sudo env INSTALL_K3S_VERSION="$version" INSTALL_K3S_SYMLINK=skip sh "$installer" server \
+    --node-name=omarchy-hpc --disable=traefik --disable=servicelb \
+    --prefer-bundled-bin --write-kubeconfig-mode=600
+  rm -f -- "$installer"
+  touch "$state/installed"
+  for _ in {1..60}; do
+    if sudo test -s /etc/rancher/k3s/k3s.yaml; then break; fi
+    sleep 2
+  done
+  copy_config
+}
+check_cluster() {
+  local address id count occupied
+  [[ -s $KUBECONFIG ]] || fail 'No lab configuration. Start with ./lab doctor and ./lab up.'
+  address=$(k config view --minify -o 'jsonpath={.clusters[0].cluster.server}')
+  [[ $address =~ ^https://(127\.0\.0\.1|localhost):[0-9]+$ ]] || fail "Expected loopback Kubernetes API. Refusing $address."
+  id=$(k get namespace kube-system -o 'jsonpath={.metadata.uid}')
+  [[ -n $id ]] || fail 'Missing cluster identity.'
+  if [[ -s "$state/cluster-id" ]]; then
+    [[ $(<"$state/cluster-id") == "$id" ]] || fail 'Cluster identity changed. Review your lab configuration.'
+  elif [[ ${1:-} == enroll ]]; then
+    count=$(k get nodes -o name | wc -l)
+    [[ $count == 1 ]] || fail 'This profile requires a dedicated one-node cluster.'
+    occupied=$(k get namespaces -o name)
+    occupied+=$'\n'$(k get crd -o name)
+    occupied+=$'\n'$(k get ds -A -o name)
+    if grep -Eq '^namespace/(slinky|slurm|hpc-chat|nvidia-device-plugin)$|slinky[.]slurm[.]net|nvidia[.]com|nvidia.*device.plugin|gpu-operator' <<<"$occupied"; then
+      fail 'Existing NVIDIA, Slurm or lab resources detected. Refusing to take ownership.'
+    fi
+    printf '%s\n' "$id" > "$state/cluster-id"
+  else
+    fail 'This cluster has not been enrolled. Use ./lab core on a clean, dedicated lab.'
+  fi
+}
+ensure_ns() {
+  if [[ -z $(k get namespace "$1" --ignore-not-found -o name) ]]; then k create namespace "$1"; fi
+}
+release() {
+  local name=$1 ns=$2 chart=$3 ver=$4 existing
+  shift 4
+  existing=$(helm list -n "$ns" --filter "^$name$" -o json | python3 -c 'import json,sys; a=json.load(sys.stdin); print(a[0]["chart"]+" "+a[0]["status"] if a else "")')
+  if [[ $existing == "$name-$ver deployed" ]]; then
+    echo "Keeping $existing"; return
+  fi
+  [[ -z $existing || $existing == "$name-$ver failed" ]] || fail "Review existing release $existing before installing $name."
+  helm upgrade --install "$name" "$chart" --version "$ver" -n "$ns" --timeout 12m "$@"
+}
+wait_for_pod() {
+  local name=$1
+  for _ in {1..120}; do
+    if k -n slurm get pod "$name" &>/dev/null; then
+      k -n slurm wait --for=condition=Ready "pod/$name" --timeout=12m; return
+    fi
+    sleep 3
+  done
+  fail "No $name. Try ./lab status and inspect the operator events."
+}
+core() {
+  local ns devices waitflag=--wait
+  bootstrap
+  for _ in {1..60}; do
+    if [[ -n $(k get nodes -o name --request-timeout=4s 2>/dev/null) ]]; then break; fi
+    sleep 2
+  done
+  k wait --for=condition=Ready node --all --timeout=4m
+  check_cluster enroll
+  k get runtimeclass nvidia >/dev/null || fail 'Install nvidia-container-toolkit before starting K3s. See README.md.'
+  for _ in {1..60}; do if k get sc local-path &>/dev/null; then break; fi; sleep 2; done
+  k get sc local-path >/dev/null || fail 'K3s local-path storage is required.'
+  for ns in nvidia-device-plugin slinky slurm; do ensure_ns "$ns"; done
+  if [[ $(helm version --template '{{.Version}}') == v4.* ]]; then waitflag=--wait=legacy; fi
+  info 'Advertising the GPU to Kubernetes'
+  release nvidia-device-plugin nvidia-device-plugin nvidia-device-plugin "$nvdp" \
+    --repo https://nvidia.github.io/k8s-device-plugin -f "$here/config/device.yaml" "$waitflag"
+  for _ in {1..90}; do
+    devices=$(k get nodes -o 'jsonpath={.items[0].status.allocatable.nvidia\.com/gpu}')
+    [[ $devices == 1 ]] && break
+    sleep 2
+  done
+  [[ $devices == 1 ]] || fail 'Kubernetes did not report exactly one GPU. See ./lab status and README.md.'
+  info "Installing Slinky $slinky with a single gpu partition"
+  release slurm-operator-crds slinky "$charts/slurm-operator-crds" "$slinky"
+  k wait --for=condition=Established crd/nodesets.slinky.slurm.net crd/controllers.slinky.slurm.net --timeout=2m
+  release slurm-operator slinky "$charts/slurm-operator" "$slinky" -f "$here/config/operator.yaml" "$waitflag"
+  k -n slinky rollout status deploy/slurm-operator-webhook --timeout=4m
+  release slurm slurm "$charts/slurm" "$slinky" -f "$here/config/slurm.yaml"
+  wait_for_pod slurm-controller-0
+  wait_for_pod slurm-worker-gpu-0
+  for _ in {1..60}; do
+    if sl sinfo -hp gpu -o '%G' </dev/null 2>/dev/null | grep -q 'gpu:'; then break; fi
+    sleep 2
+  done
+  smoke
+}
+smoke() {
+  info 'Checking the Slurm queue and running a scheduled GPU visibility test'
+  sl sinfo -N -o '%N %P %T %G %C %m'
+  sl srun -p gpu --gres=gpu:1 --chdir=/tmp --immediate=45 --time=00:02:00 nvidia-smi -L
+}
+cuda() (
+  need gcc
+  info 'Compiling and scheduling a 256-thread CUDA calculation'
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' EXIT
+  gcc -std=c11 -O2 -Wall -Wextra "$here/examples/cuda.c" -ldl -o "$tmp/square"
+  # srun forwards stdin to the single task. No host directory is mounted.
+  # Shell variables inside the task are expanded by the worker's shell.
+  # shellcheck disable=SC2016
+  sl srun -p gpu --gres=gpu:1 -N1 -n1 --chdir=/tmp --immediate=45 --time=00:02:00 \
+    sh -ec 'd=$(mktemp -d); trap '\''rm -rf -- "$d"'\'' EXIT; cat > "$d/square"; chmod 700 "$d/square"; "$d/square"' < "$tmp/square"
+)
+assistant() {
+  local before after
+  info 'Preparing the CPU assistant'
+  ensure_ns hpc-chat
+  before=$(k -n hpc-chat get configmap desk-code --ignore-not-found -o 'jsonpath={.metadata.resourceVersion}')
+  k -n hpc-chat create configmap desk-code --from-file="$here/assistant/desk.py" --from-file="$here/assistant/index.html" \
+    --dry-run=client -o yaml | k -n hpc-chat apply -f -
+  after=$(k -n hpc-chat get configmap desk-code -o 'jsonpath={.metadata.resourceVersion}')
+  k apply -f "$here/config/chat.yaml"
+  if [[ -n $before && $before != "$after" ]]; then k -n hpc-chat rollout restart deployment/desk; fi
+  k -n hpc-chat rollout status deployment/desk --timeout=15m
+  if ! k -n hpc-chat exec deployment/desk -c model -- ollama show "$model" >/dev/null 2>&1; then
+    info 'Fetching the quantized Qwen3 4B model (about 2.5 GB)'
+    k -n hpc-chat exec deployment/desk -c model -- ollama pull "$model"
+  fi
+  k apply -f "$here/config/lock.yaml"
+  info 'Testing one local inference request'
+  k -n hpc-chat exec deployment/desk -c desk -- python3 -B /app/desk.py probe
+  k -n hpc-chat exec deployment/desk -c model -- ollama ps
+  echo 'Use ./lab chat for a private browser link, or ./lab ops for triage.'
+}
+status() {
+  k get nodes -o 'custom-columns=NODE:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu,CPU:.status.allocatable.cpu,RAM:.status.allocatable.memory'
+  local ns
+  for ns in nvidia-device-plugin slinky slurm hpc-chat; do
+    echo "--- $ns"
+    k get pods,pvc -n "$ns" || true
+  done
+  sl sinfo -N -o '%N %P %T %G %C %m' </dev/null || true
+  sl squeue -o '%.12i %.10P %.10T %.10M %.20R' </dev/null || true
+}
+usage() {
+cat <<'HELP'
+./lab doctor             Read-only workstation checks
+./lab up                 Install K3s, GPU support, Slinky and local Q&A. Run checks
+./lab core               Install through Slurm, then run a GPU visibility test
+./lab assistant          Install the CPU model, private desk and local inference test
+./lab status             Kubernetes and Slurm overview
+./lab test               Schedule nvidia-smi via Slurm
+./lab cuda               Compile, schedule and verify a small CUDA kernel
+./lab slurm sinfo        Run a Slurm client command in the controller (operator only)
+./lab submit FILE        Send a batch script to sbatch
+./lab result JOB_ID      Read /work/gpu-JOB_ID.out for the sample
+./lab health             Snapshot and rule-based checks, no LLM
+./lab ops                Review current evidence with the local LLM
+./lab chat               Start monitoring and print the private browser link
+./lab config             Print the path of the private K3s configuration
+./lab refresh            Refresh the installer-created local K3s credential
+HELP
+}
+cmd=${1:-help}
+if (( $# )); then shift; fi
+case "$cmd" in
+  help|-h|--help) usage ;;
+  doctor) doctor ;;
+  up) need gcc; core; assistant; cuda; info 'Ready. Run ./lab chat' ;;
+  core) core ;;
+  refresh)
+    [[ -z ${LAB_KUBECONFIG:-} && -f "$state/installed" ]] || fail 'Only available for the lab-created service.'
+    copy_config; check_cluster ;;
+  config) printf '%s\n' "$KUBECONFIG" ;;
+  assistant|status|test|cuda|slurm|submit|result|health|ops|chat)
+    check_cluster
+    case "$cmd" in
+      assistant) assistant ;;
+      status) status ;;
+      test) smoke ;;
+      cuda) cuda ;;
+      slurm)
+        case "${1:-}" in
+          sinfo|squeue|scontrol|sbatch|srun|scancel|sprio|sstat) sl "$@" ;;
+          *) fail 'Specify a Slurm command, for example ./lab slurm sinfo' ;;
+        esac ;;
+      submit)
+        [[ -n ${1:-} && -r $1 && -f $1 ]] || fail 'Specify a readable batch file.'
+        sl sbatch < "$1" ;;
+      result)
+        [[ ${1:-} =~ ^[0-9]+$ ]] || fail 'Use a numeric job ID.'
+        k -n slurm exec slurm-worker-gpu-0 -c slurmd -- cat "/work/gpu-$1.out" ;;
+      health|ops|chat) exec python3 "$here/monitor.py" "$cmd" ;;
+    esac ;;
+  *) usage >&2; exit 2 ;;
+esac

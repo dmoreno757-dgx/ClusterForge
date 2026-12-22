@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files: [alerts.yml]
+scrape_configs:
+  - job_name: clusterforge
+    static_configs:
+      - targets: ['127.0.0.1:9789']
+  # Uncomment only after confirming your GPU exposes usable DCGM readings.
+  # - job_name: dcgm
+  #   static_configs:
+  #     - targets: ['127.0.0.1:9400']

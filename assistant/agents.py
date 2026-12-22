@@ -24,7 +24,7 @@ def validate(profile):
     if not isinstance(profile, dict) or profile.keys() - {"instructions", "read", "when_pending"}:
         raise ValueError("Use only instructions, read and optional when_pending.")
     instructions = profile.get("instructions")
-    if not isinstance(instructions, str) or not 1 <= len(instructions.strip()) <= 800:
+    if not isinstance(instructions, str) or not instructions.strip() or len(instructions) > 800:
         raise ValueError("Use 1–800 characters of instructions.")
     for group in (profile.get("read"), profile.get("when_pending", [])):
         if (not isinstance(group, list)
@@ -48,7 +48,10 @@ def load(name):
     if not path.is_file() or path.is_symlink():
         raise ValueError("Unknown agent. Run ./lab agents list.")
     with path.open(encoding="utf-8") as stream:
-        return validate(json.loads(stream.read(8193)))
+        raw = stream.read(8193)
+        if len(raw) > 8192:
+            raise ValueError("Agent files may contain up to 8,192 characters.")
+        return validate(json.loads(raw))
 
 def create(name, source):
     file = filename(name)
@@ -58,7 +61,7 @@ def create(name, source):
     USER_DIR.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = USER_DIR / file
     with path.open("x", encoding="utf-8") as stream:
-        json.dump(profile, stream, indent=2)
+        json.dump(profile, stream, indent=2, ensure_ascii=False)
         stream.write("\n")
     return path
 

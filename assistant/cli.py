@@ -84,7 +84,13 @@ def turn(args, profile, history, question):
             return
         if evidence["source"] != "none":
             print("Evidence  " + json.dumps(evidence), file=sys.stderr)
-        answer = plain(complete(args, messages_for(profile, evidence, history, question)))
+        try:
+            answer = plain(complete(args, messages_for(profile, evidence, history, question)))
+        except (OSError, IndexError, KeyError, AttributeError, TypeError, json.JSONDecodeError) as error:
+            service = {"ollama": "Ollama on 127.0.0.1:11434 and the installed model",
+                       "desk": "the deployed desk and ./lab status",
+                       "switchyard": "Switchyard on 127.0.0.1:4000 and its route"}
+            raise ValueError("Inference failed. Check " + service[args.backend] + ".") from error
         if not answer:
             raise ValueError("Empty response from the model.")
         print(answer)
@@ -94,7 +100,10 @@ def turn(args, profile, history, question):
         event["status"] = "ok"
     finally:
         event["end"] = dt.datetime.now(dt.timezone.utc).isoformat()
-        record(event)
+        try:
+            record(event)
+        except OSError as error:
+            raise ValueError(f"Could not append the CLI audit record under {STATE}.") from error
         if args.langsmith:
             try:
                 trace(event)
@@ -114,11 +123,19 @@ def chat(args):
     if args.command == "ask":
         question = " ".join(args.question).strip()
         if question == "-":
-            question = sys.stdin.read(1801).strip()
+            raw = sys.stdin.read(1802)
+            if len(raw) > 1801:
+                raise ValueError("Input exceeds 1,800 characters.")
+            question = raw.strip()
         if not question and not args.preview:
             raise ValueError('Use ./lab ask "your question", ./lab ask - for stdin or ./lab llm.')
     if args.context == "live" or (args.backend == "desk" and not args.preview):
-        subprocess.run([str(LAB), "check"], check=True, timeout=30)
+        try:
+            subprocess.run([str(LAB), "check"], check=True, timeout=30)
+        except subprocess.SubprocessError as error:
+            raise ValueError("The default desk needs the enrolled Omarchy lab. "
+                             "For laptop chat use ./lab llm --backend ollama. "
+                             "For an offline preview use ./lab ask --agent queue --context demo --preview.") from error
     if args.command == "ask":
         turn(args, profile, [], question or "Preview")
         return

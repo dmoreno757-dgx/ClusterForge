@@ -1,0 +1,25 @@
+# Local evaluation only. Point both routes at a trusted host Ollama instance.
+schema_version = 1
+
+[llm_clients.ollama]
+format = "openai_chat"
+base_url = "http://127.0.0.1:11434/v1"
+timeout_ms = 210000
+
+[targets.standard]
+id = "qwen3:4b-instruct-2507-q4_K_M"
+llm_client = "ollama"
+
+[targets.small]
+id = "qwen3:1.7b"
+llm_client = "ollama"
+
+[routes.default]
+id = "clusterforge"
+type = "passthrough"
+target = "standard"
+
+[routes.quick]
+id = "quick"
+type = "passthrough"
+target = "small"

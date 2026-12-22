@@ -1,0 +1,10 @@
+# K3s API server input, not a resource to deploy with kubectl apply.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: Metadata
+    namespaces: [slurm, slinky, hpc-chat, nvidia-device-plugin]
+  - level: Metadata
+    verbs: [create, update, patch, delete, deletecollection, bind, escalate, impersonate]
+  - level: None

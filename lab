@@ -236,13 +236,13 @@ cat <<'HELP'
 ./lab test               Schedule nvidia-smi via Slurm
 ./lab cuda               Compile, schedule and verify a small CUDA kernel
 ./lab burn [SECONDS]     Run sustained CUDA work for 1–600 seconds (default 60)
-./lab workload TYPE      Print a training script (slurm) or Job (runai), no submission
+./lab workload TYPE      Render training for slurm or runai. Add --model [TAG] for GPU inference
 ./lab slurm sinfo        Run a Slurm client command in the controller (operator only)
 ./lab submit FILE        Send a batch script to sbatch
 ./lab result JOB_ID      Read /work/gpu-JOB_ID.out for the sample
 ./lab health             Snapshot and rule-based checks, no LLM
 ./lab check              Verify the enrolled cluster identity
-./lab metrics            Serve local Prometheus metrics on 127.0.0.1:9789
+./lab metrics            Serve local Prometheus metrics. Add --accounting for sacct
 ./lab ask [OPTIONS] "Q"  Ask once, or use - to read a question from stdin
 ./lab llm [OPTIONS]      Start terminal chat with two turns of in-memory history
 ./lab agents list        List agents. Use new NAME --from queue or show NAME
@@ -262,13 +262,16 @@ case "$cmd" in
     exec python3 -B -m assistant.cli "$cmd" "$@" ;;
   workload) exec python3 -B "$here/examples/workload.py" "$@" ;;
   check) check_cluster ;;
+  metrics)
+    if [[ ${1:-} != --help && ${1:-} != -h ]]; then check_cluster; fi
+    exec python3 -B "$here/metrics.py" "$@" ;;
   up) need gcc; core; assistant; cuda; info 'Ready. Run ./lab chat' ;;
   core) core ;;
   refresh)
     [[ -z ${LAB_KUBECONFIG:-} && -f "$state/installed" ]] || fail 'Only available for the lab-created service.'
     copy_config; check_cluster ;;
   config) printf '%s\n' "$KUBECONFIG" ;;
-  assistant|status|test|cuda|burn|slurm|submit|result|health|ops|chat|metrics)
+  assistant|status|test|cuda|burn|slurm|submit|result|health|ops|chat)
     check_cluster
     case "$cmd" in
       assistant) assistant ;;
@@ -279,7 +282,6 @@ case "$cmd" in
         seconds=${1-60}
         [[ $# -le 1 && $seconds =~ ^[1-9][0-9]{0,2}$ && $seconds -le 600 ]] || fail 'Use 1–600 seconds.'
         cuda "$seconds" ;;
-      metrics) exec python3 -B "$here/metrics.py" ;;
       slurm)
         case "${1:-}" in
           sinfo|squeue|scontrol|sbatch|srun|scancel|sprio|sstat|sacct) sl "$@" ;;

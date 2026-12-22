@@ -1,4 +1,4 @@
-# A Slurm and AI lab for Omarchy
+# ClusterForge · A Slurm and AI lab for Omarchy
 
 This is a single-owner workstation pilot for one NVIDIA GPU with 12 GB VRAM, 32 GB of system RAM and 24 logical CPUs. The goal is to submit real Slurm jobs, see which layer is holding up a job, and ask a small local language model for help during GPU work.
 
@@ -6,21 +6,44 @@ This is a single-owner workstation pilot for one NVIDIA GPU with 12 GB VRAM, 32 
 
 [Open the dashboard from a laptop](#open-the-dashboard-from-a-laptop) · [Check the assistant’s answer](#check-the-queue-answer) · [Run the two-job experiment](#run-the-two-job-experiment) · [Plan the next experiments](#what-to-try-next)
 
-**Already running the lab?** To update just the documentation, save the new archive in `~/Downloads` and run the following from your existing kit directory. This replaces the README and its screenshots while preserving local changes to `monitor.py`.
+## New commands and guides
+
+Open a terminal at the root of this repository. You can try the queue agent on a Mac or Linux machine with Python 3.10+ and Bash. This preview uses simulated readings and makes no model request.
 
 ```bash
-tar -xzf ~/Downloads/omarchy-hpc.tar.gz --strip-components=1 omarchy-hpc/README.md omarchy-hpc/docs/images
+./lab help
+./lab agents list
+./lab ask --agent queue --context demo --preview
 ```
+
+On an **existing Omarchy lab**, update the project files and run `./lab assistant` once to refresh the deployed desk. This can restart the desk and rotate the browser key. Then try a one-line question or start a conversation.
+
+```bash
+./lab ask --agent queue "Why is my GPU job waiting?"
+./lab llm
+```
+
+| What you want to do | Command or guide |
+|---|---|
+| Chat on a laptop with a running Ollama server and a downloaded model | `./lab llm --backend ollama --model MODEL_TAG` |
+| Build a personal agent | `./lab agents new my-helper --from queue` · [Edit and test a profile](agents/README.md) |
+| Switch models or trace requests | [Terminal guide, NVIDIA NeMo Switchyard and LangSmith](assistant/README.md) |
+| Exercise the GPU through Slurm | `./lab burn 60` · [Workloads and verification](examples/README.md) |
+| Run Qwen3 on one GPU | `./lab workload slurm --model` · [RTX 4070 inference and experimental Run:ai setup](docs/runai.md) |
+| Compare PyTorch training under Slurm and NVIDIA Run:ai | [Render both workloads](examples/README.md#compare-schedulers) |
+| Graph queue depth, GPU ownership and utilization | `./lab metrics` · [Prometheus, Grafana and optional DCGM](observability/README.md) |
+| Enable job history and review access | [Slurm accounting, security and auditing](config/README.md) |
+| Review what is implemented and what still needs a live test | [Project checklist](docs/README.md) |
+
+`./lab chat` opens the browser workflow. `./lab llm` stays in the terminal. Agent and model output is advice for the owner to review. All additional services and overlays are opt-in.
 
 ## 1 · First run
 
 Use a current Omarchy installation and a normal user account with sudo access. Allow roughly 30 GB of free space under /var/lib/rancher for this lab, including room for image unpacking and outputs. The optional PyTorch exercise needs substantially more. Use a trusted network. Check for VPN or LAN overlap with the K3s defaults 10.42.0.0/16 and 10.43.0.0/16. Keep your firewall on.
 
-From the directory where you downloaded the archive, run
+If you cloned the GitHub repository, start in `ClusterForge`. If using the original kit archive, extract it and start in `omarchy-hpc`. Use the current repository for the new commands.
 
 ```bash
-tar -xzf omarchy-hpc.tar.gz
-cd omarchy-hpc
 ./lab doctor
 nvidia-smi
 ```
@@ -83,12 +106,7 @@ $ nvidia-smi --query-gpu=memory.total,memory.free,utilization.gpu,temperature.gp
 12282, 11167, 0, 32.15
 ```
 
-The original monitor tried to parse every field as an integer. Reading `32.15` caused it to discard the whole row. **Only if your copy still uses the integer-only parser**, run the same fix from the kit directory. It takes effect on the next check without a cluster restart.
-
-```bash
-sed -i 's/int(v.strip())/float(v) if "." in v else int(v)/' monitor.py
-./lab health
-```
+The collector accepts decimal temperatures such as `32.15`. Unsupported fields such as `N/A` still produce a missing GPU sample.
 
 After the fix, all six monitored pods were ready with zero restarts. The following excerpt shows the idle worker and its available GPU. Free memory, utilization and temperature will vary.
 
@@ -240,8 +258,8 @@ If the second job stays pending, inspect `./lab slurm scontrol show job JOB_ID` 
 |---|---|---|
 | 1 | Test the assistant with an empty queue, a busy GPU and an unavailable snapshot. Have the application display measured counts and reason codes directly before requesting a model explanation. | The answer reports zero waiting jobs when idle, distinguishes an allocation from memory usage, and marks missing readings as unknown. |
 | 2 | Run the optional PyTorch job in section 4 through Slurm. Back up the work volume and wait for an idle worker before switching images. | The job output includes `PASS`, the GPU name and the PyTorch version. |
-| 3 | Record GPU utilization, free VRAM and queue depth with Prometheus and Grafana. Check which NVIDIA DCGM Exporter metrics the RTX 4070 exposes. | Compare the sleeping allocation with an active CUDA workload across several samples. The graph distinguishes GPU ownership from actual work. |
-| 4 | Add SlurmDBD and MariaDB for job accounting, then test a successful job and one that exits with a known error. | After both jobs leave `squeue`, `sacct` shows the correct state and exit code for each ID. |
+| 3 | [Start the metrics exporter](observability/README.md) and repeat the sleeping allocation followed by `./lab burn 120`. | Compare ownership with GPU utilization over several samples. |
+| 4 | [Try the SlurmDBD overlay](config/README.md) and submit a successful job and one that exits with a known error. | After both jobs leave `squeue`, `sacct` shows the correct state and exit code for each ID. |
 
 Before accepting other users’ jobs, test the identity and isolation controls in [Multi-user evolution](#multi-user-evolution). Keep the assistant read-only while evaluating its diagnoses.
 
@@ -293,7 +311,7 @@ The kit uses K3s v1.36.8+k3s1, NVIDIA device plugin 0.20.0, Slinky charts 1.3.0 
 
 The default worker exercises CUDA directly. The optional Helm overlay switches the worker image so a batch script can launch a PyTorch container with srun. The overlay was rendered and schema-checked. Its runtime still needs testing on your driver and kernel. The example uses the CUDA 12.8 PyTorch runtime. Check that your driver and GPU support it. Allow substantial temporary space for image extraction on the worker, roughly 30 GiB extra as a starting budget. The image has about 4.45 GB of compressed layers.
 
-Only switch when the queue is empty and after backing up /work. The change can recreate the worker and controller. From the kit directory, in a dedicated terminal
+Only switch when the queue is empty and after backing up /work. The change can recreate the worker and controller. The examples below assume the base lab. If you enabled [accounting](config/README.md), include `-f config/accounting.yaml` on both upgrades. Retain any other custom values. From the kit directory, in a dedicated terminal
 
 ```bash
 export KUBECONFIG="$(./lab config)"

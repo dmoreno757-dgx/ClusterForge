@@ -1,0 +1,14 @@
+# Example Role only. Grant to a trusted human through a separate RoleBinding.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: desk-reader
+  namespace: hpc-chat
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["desk"]
+    verbs: ["get"]

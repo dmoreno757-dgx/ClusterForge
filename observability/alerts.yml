@@ -1,0 +1,22 @@
+groups:
+  - name: clusterforge
+    rules:
+      - alert: ClusterForgeExporterDown
+        expr: up{job="clusterforge"} == 0
+        for: 2m
+        annotations:
+          summary: Check the lab metrics process and sample freshness.
+      - alert: ClusterForgeQueueBacklog
+        expr: clusterforge_jobs_pending > 0
+        for: 10m
+        annotations:
+          summary: There has been pending work for ten minutes. Inspect queue reasons.
+      - alert: ClusterForgeLowUtilization
+        expr: (clusterforge_slurm_gpus_allocated == 1) and (clusterforge_gpu_utilization_percent < 5)
+        for: 5m
+        annotations:
+          summary: GPU allocation with little activity. Check input, startup and intentional sleeps.
+      - alert: ClusterForgeJobFailure
+        expr: clusterforge_failed_jobs_last_hour > 0
+        annotations:
+          summary: Slurm accounting recorded failures in the last hour. Inspect sacct.

@@ -1,0 +1,4 @@
+{
+  "instructions": "Draft or review a short Slurm batch script for the gpu partition. Check the one-GPU request, CPU count, host memory, time, working directory and persistent output. Flag assumptions and explain how the owner can review the script.",
+  "read": []
+}

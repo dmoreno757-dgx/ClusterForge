@@ -1,0 +1,5 @@
+{
+  "instructions": "Start with counts and pending reasons. If work is waiting, compare the worker state and GPU allocation to actual usage. Explain what the reason code cannot prove. Never estimate start times.",
+  "read": ["jobs"],
+  "when_pending": ["worker", "slurm_gpus_allocated", "gpu"]
+}

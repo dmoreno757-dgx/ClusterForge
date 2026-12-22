@@ -1,9 +1,10 @@
-// CUDA driver API smoke test. No CUDA SDK or third-party headers needed.
-// Compile for x86-64 Linux. Verify 256 results from a real GPU kernel.
+// No argument runs the smoke test. A duration runs larger grids repeatedly.
+#define _POSIX_C_SOURCE 200809L
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <time.h>
 typedef unsigned long long DevicePtr;
 typedef void *Handle;
 #define GET(fn, ...) int (*fn)(__VA_ARGS__) = (int (*)(__VA_ARGS__))dlsym(lib,#fn); \
@@ -12,11 +13,23 @@ typedef void *Handle;
 static const char ptx[] =
     ".version 7.0\n.target sm_75\n.address_size 64\n"
     ".visible .entry square(.param .u64 out) {\n"
-    " .reg .u32 idx, val; .reg .u64 ptr, off;\n"
+    " .reg .u32 idx, val, blk; .reg .u64 ptr, off;\n"
     " ld.param.u64 ptr, [out]; mov.u32 idx, %tid.x;\n"
+    " mov.u32 blk, %ctaid.x; mad.lo.u32 idx, blk, 256, idx;\n"
     " mul.wide.u32 off, idx, 4; add.u64 ptr, ptr, off;\n"
     " mul.lo.u32 val, idx, idx; st.global.u32 [ptr], val; ret;\n}\n";
-int main(void) {
+static double now(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) { perror("clock_gettime"); exit(1); }
+    return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+int main(int argc, char **argv) {
+    char *end = NULL;
+    long seconds = argc > 1 ? strtol(argv[1], &end, 10) : 0;
+    if (argc > 2 || (argc == 2 && (*end || seconds < 1 || seconds > 600))) {
+        fprintf(stderr, "Expected 1-600 seconds\n");
+        return 2;
+    }
     void *lib=dlopen("libcuda.so.1", RTLD_NOW);
     if (!lib) { fprintf(stderr,"%s\n",dlerror()); return 1; }
     GET(cuInit, unsigned int)
@@ -24,6 +37,7 @@ int main(void) {
     GET(cuDeviceGet, int *, int)
     GET(cuDevicePrimaryCtxRetain, Handle *, int)
     GET(cuCtxSetCurrent, Handle)
+    GET(cuCtxSynchronize, void)
     GET(cuModuleLoadData, Handle *, const void *)
     GET(cuModuleGetFunction, Handle *, Handle, const char *)
     GET(cuMemAlloc_v2, DevicePtr *, size_t)
@@ -34,7 +48,11 @@ int main(void) {
     GET(cuDevicePrimaryCtxRelease_v2, int)
     Handle ctx, module, fn;
     int n, dev;
-    uint32_t output[256];
+    unsigned blocks = seconds ? 4096 : 1;
+    unsigned count = blocks * 256;
+    size_t bytes = count * sizeof(uint32_t);
+    uint32_t *output = malloc(bytes);
+    if (!output) { perror("malloc"); return 1; }
     DevicePtr ptr;
     RUN(cuInit(0));
     RUN(cuDeviceGetCount(&n));
@@ -44,16 +62,30 @@ int main(void) {
     RUN(cuCtxSetCurrent(ctx));
     RUN(cuModuleLoadData(&module,ptx));
     RUN(cuModuleGetFunction(&fn,module,"square"));
-    RUN(cuMemAlloc_v2(&ptr,sizeof output));
+    RUN(cuMemAlloc_v2(&ptr,bytes));
     void *args[]={&ptr};
-    RUN(cuLaunchKernel(fn,1,1,1,256,1,1,0,NULL,args,NULL));
-    RUN(cuMemcpyDtoH_v2(output,ptr,sizeof output));
-    for (unsigned i=0;i<256;i++) {
+    double start = now(), elapsed;
+    unsigned long launches = 0;
+    do {
+        for (unsigned i=0; i<(seconds ? 64u : 1u); i++) {
+            RUN(cuLaunchKernel(fn,blocks,1,1,256,1,1,0,NULL,args,NULL));
+            launches++;
+        }
+        RUN(cuCtxSynchronize());
+        elapsed = now() - start;
+    } while (elapsed < seconds);
+    RUN(cuMemcpyDtoH_v2(output,ptr,bytes));
+    for (unsigned i=0;i<count;i++) {
         if (output[i]!=i*i) { fprintf(stderr,"Mismatch at index %u\n",i); return 1; }
     }
+    free(output);
     RUN(cuMemFree_v2(ptr));
     RUN(cuModuleUnload(module));
     RUN(cuDevicePrimaryCtxRelease_v2(dev));
-    puts("PASS  One scheduled CUDA device. All 256 squares verified.");
+    if (seconds)
+        printf("PASS  %.3f s, %lu launches, %.1f launches/s, %u final squares verified (uint32).\n",
+               elapsed, launches, launches/elapsed, count);
+    else
+        puts("PASS  One scheduled CUDA device. All 256 squares verified.");
     return 0;
 }

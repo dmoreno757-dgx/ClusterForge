@@ -1,0 +1,4 @@
+{
+  "instructions": "Compare physical GPU measurements with Slurm ownership. Identify memory pressure or missing readings. A single sample cannot establish a trend. Suggest a safe next measurement.",
+  "read": ["gpu", "slurm_gpus_allocated", "worker"]
+}

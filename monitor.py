@@ -1,6 +1,7 @@
 """Local operator's fixed diagnostic commands. No path from model text to this process."""
 import collections
 import json
+import math
 import os
 import re
 import subprocess
@@ -91,23 +92,30 @@ def gpu(raw):
     if not raw:
         return None
     try:
-        values = [int(v.strip()) for v in raw.splitlines()[0].split(",")]
-        if len(values) != 4:
+        values = [float(v) if "." in v else int(v) for v in raw.splitlines()[0].split(",")]
+        if len(values) != 4 or not all(math.isfinite(v) for v in values):
             return None
         return dict(zip(("total_MiB", "free_MiB", "utilization_pct", "temperature_C"), values))
     except ValueError:
         return None
 
+def namespace_status():
+    return {ns: pods(read(K+["get", "pods", "-n", ns, "-o", "json"]))
+            for ns in ("slinky", "slurm", "nvidia-device-plugin")}
+
+# Only these fixed readers may be selected by an agent profile.
+READERS = {
+    "jobs": lambda: queue(read(SL+["squeue", "-h", "-r", "-o", "%T|%r"])),
+    "worker": lambda: worker(read(SL+["sinfo", "-N", "-h", "-p", "gpu", "-o", "%T|%G"])),
+    "slurm_gpus_allocated": lambda: allocation(read(SL+["scontrol", "-o", "show", "nodes"])),
+    "gpu": lambda: gpu(read(["nvidia-smi", "--query-gpu=memory.total,memory.free,utilization.gpu,temperature.gpu",
+                             "--format=csv,noheader,nounits"])),
+    "namespaces": namespace_status,
+}
+
 def collect():
-    now = int(time.time())
-    data = {"time": now, "namespaces": {}}
-    for ns in ("slinky", "slurm", "nvidia-device-plugin"):
-        data["namespaces"][ns] = pods(read(K+["get", "pods", "-n", ns, "-o", "json"]))
-    data["gpu"] = gpu(read(["nvidia-smi", "--query-gpu=memory.total,memory.free,utilization.gpu,temperature.gpu",
-                            "--format=csv,noheader,nounits"]))
-    data["worker"] = worker(read(SL+["sinfo", "-N", "-h", "-p", "gpu", "-o", "%T|%G"]))
-    data["slurm_gpus_allocated"] = allocation(read(SL+["scontrol", "-o", "show", "nodes"]))
-    data["jobs"] = queue(read(SL+["squeue", "-h", "-r", "-o", "%T|%r"]))
+    data = {"time": int(time.time())}
+    data.update({name: read_value() for name, read_value in READERS.items()})
     data["checks"] = triage(data)
     return data
 

@@ -1,0 +1,4 @@
+{
+  "instructions": "Identify namespaces with unready pods and distinguish image pull errors from crash loops. Report missing observations. Never infer the contents of logs or name a pod.",
+  "read": ["namespaces"]
+}

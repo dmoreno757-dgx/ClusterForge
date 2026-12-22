@@ -8,13 +8,17 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.request import Request, build_opener, ProxyHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 STATE = Path("/state")
 INDEX = Path(__file__).with_name("index.html")
 MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 API = "http://127.0.0.1:11434/api/chat"
-LOCAL = build_opener(ProxyHandler({}))
+LOCAL = build_opener(ProxyHandler({}), NoRedirect())
 LIMIT = threading.BoundedSemaphore(1)
 HOSTS = {"127.0.0.1:8787", "localhost:8787"}
 GUIDE = """You are the local support assistant for a Slurm lab. Give a concise, practical
@@ -33,7 +37,7 @@ Use --chdir=/work and --output=/work/gpu-%j.out for persistent batch output on t
 Use ./lab result JOB_ID for that example. Job details and names are private. A user can
 provide their own redacted reason code from squeue. Resources alone cannot identify which resource blocked a request. Never infer an allocation from utilization. Resources means requested capacity
 is unavailable. Priority means a higher-priority job exists. Dependency means a condition
-is unsatisfied. No accounting history or built-in PyTorch is configured. Never invent
+is unsatisfied. Accounting and PyTorch are optional and absent by default. Never invent
 job IDs, ETAs, per-user information, or live facts. For proposed actions, give only
 non-destructive diagnostics and recommend review by the workstation owner."""
 OPS = """You are diagnosing a single Slurm worker with one schedulable GPU.
@@ -75,8 +79,10 @@ def answer(question, ops=False):
     if ops and not data["fresh"]:
         return "Live data unavailable. Refresh the snapshot before diagnosis."
     system = (OPS if ops else GUIDE) + "\nLocal snapshot in JSON\n" + json.dumps(data)
-    body = {"model": MODEL, "stream": False, "keep_alive": "5m",
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": question}],
+    return infer([{"role": "system", "content": system}, {"role": "user", "content": question}], ops)
+
+def infer(messages, ops=False, model=MODEL):
+    body = {"model": model, "stream": False, "keep_alive": "5m", "messages": messages,
             "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 460, "num_thread": 6, "num_gpu": 0}}
     if ops:
         body["format"] = OPS_FORMAT
@@ -87,6 +93,21 @@ def answer(question, ops=False):
         if not content:
             raise ValueError("No output")
         return render_review(content) if ops else content
+
+def cli_request(raw):
+    # The operator sends chat messages on stdin, never model settings or commands.
+    if len(raw) > 32768:
+        raise ValueError("Request too large")
+    messages = json.loads(raw)
+    if not isinstance(messages, list) or len(messages) not in (2, 4, 6):
+        raise ValueError("Invalid chat")
+    for index, item in enumerate(messages):
+        role = "system" if index == 0 else ("user" if index % 2 else "assistant")
+        if (not isinstance(item, dict) or set(item) != {"role", "content"}
+                or item["role"] != role or not isinstance(item["content"], str)
+                or not item["content"].strip()):
+            raise ValueError("Invalid message")
+    return infer(messages)
 
 class Desk(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -148,6 +169,11 @@ def run():
     if len(sys.argv) == 2:
         if sys.argv[1] == "ingest":
             ingest(sys.stdin.read(32769))
+        elif sys.argv[1] == "ask":
+            try:
+                print(cli_request(sys.stdin.read(32769)))
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                raise SystemExit("Local inference failed. Check the desk and Ollama.")
         elif sys.argv[1] == "ops":
             try:
                 print(answer("Review the lab now.", ops=True))

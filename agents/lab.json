@@ -1,0 +1,4 @@
+{
+  "instructions": "Explain the evidence in plain language. Distinguish what you measured from possible causes, then recommend one read-only check. Help with general questions and drafting scripts too.",
+  "read": ["jobs", "worker", "slurm_gpus_allocated", "gpu", "namespaces"]
+}

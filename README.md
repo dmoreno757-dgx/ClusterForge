@@ -4,7 +4,7 @@ This is a single-owner workstation pilot for one NVIDIA GPU with 12 GB VRAM, 32 
 
 **First milestone** — a job started by Slurm computes 256 squares on the GPU and verifies every result. You can then ask the local assistant why a second GPU job has to wait.
 
-[Open the dashboard from a laptop](#open-the-dashboard-from-a-laptop) · [Check the assistant’s answer](#check-the-queue-answer) · [Run the two-job experiment](#run-the-two-job-experiment) · [Plan the next experiments](#what-to-try-next)
+[Architecture diagram](#3--architecture-and-sizing) · [Tools and data flows](docs/architecture.md) · [Open the dashboard from a laptop](#open-the-dashboard-from-a-laptop) · [Check the assistant’s answer](#check-the-queue-answer) · [Run the two-job experiment](#run-the-two-job-experiment) · [Plan the next experiments](#what-to-try-next)
 
 ## New commands and guides
 
@@ -30,12 +30,14 @@ On an **existing Omarchy lab**, update the project files and run `./lab assistan
 | Switch models or trace requests | [Terminal guide, NVIDIA NeMo Switchyard and LangSmith](assistant/README.md) |
 | Exercise the GPU through Slurm | `./lab burn 60` · [Workloads and verification](examples/README.md) |
 | Run Qwen3 on one GPU | `./lab workload slurm --model` · [RTX 4070 inference and experimental Run:ai setup](docs/runai.md) |
+| Chat with Qwen3 on the RTX 4070 | `./lab vllm start` · [Start the Slurm job and connect the CLI](docs/nemoclaw.md#3-start-vllm) |
+| Run an OpenClaw agent in OpenShell | `./lab nemo --help` · [Set up NemoClaw with local vLLM](docs/nemoclaw.md) |
 | Compare PyTorch training under Slurm and NVIDIA Run:ai | [Render both workloads](examples/README.md#compare-schedulers) |
 | Graph queue depth, GPU ownership and utilization | `./lab metrics` · [Prometheus, Grafana and optional DCGM](observability/README.md) |
 | Enable job history and review access | [Slurm accounting, security and auditing](config/README.md) |
 | Review what is implemented and what still needs a live test | [Project checklist](docs/README.md) |
 
-`./lab chat` opens the browser workflow. `./lab llm` stays in the terminal. Agent and model output is advice for the owner to review. All additional services and overlays are opt-in.
+`./lab chat` opens the browser workflow. `./lab llm` stays in the terminal. Both default to the CPU desk. The optional vLLM job reserves the GPU for up to 90 minutes. The separate OpenClaw agent can use tools within its sandbox. All additional services and overlays are opt-in.
 
 ## 1 · First run
 
@@ -265,25 +267,45 @@ Before accepting other users’ jobs, test the identity and isolation controls i
 
 ## 3 · Architecture and sizing
 
+**One workstation, one GPU.** Slurm schedules work on the RTX 4070. The default assistant runs on CPU, so you can ask why a job is waiting even while another job uses the card. Solid arrows show the base lab. Dotted arrows show optional paths.
+
 ```mermaid
-flowchart TD
-  owner["Workstation owner"] --> cli["Slurm client"]
-  cli --> ctl["Slurm controller"]
-  k3s["K3s"] --> op["Slinky operator"]
-  op --> ctl
-  op --> worker["One slurmd worker"]
-  ctl -->|"Scheduled jobs"| worker
-  plugin["NVIDIA device plugin"] -->|"One GPU allocation"| worker
-  worker --> card["12 GB NVIDIA GPU"]
-  ctl -->|"Queue totals"| collect["Host collector"]
-  card -->|"GPU measurements"| collect
-  k3s -->|"Pod health"| collect
-  collect -->|"Filtered snapshot"| desk["Local Q&A and triage"]
-  laptop["Laptop browser"] -->|"SSH tunnel"| forward["Workstation port 8787"]
-  reader["Local browser"] --> forward
-  forward -->|"kubectl port-forward"| desk
-  desk --> llm["Qwen3 4B on CPU"]
+flowchart TB
+  accTitle: ClusterForge on a single Omarchy workstation
+  accDescr: Slurm schedules GPU jobs on the RTX 4070. The CLI and browser share a CPU desk. Optional CLI and OpenClaw requests reach one Slurm vLLM job. The host collector also supplies optional dashboards.
+  lab(["Omarchy workstation · ./lab"])
+  lab -->|submit| ctl["K3s · Slinky<br/>Slurm controller"]
+  lab -.->|nemo ask| box["NemoClaw · OpenShell<br/>OpenClaw agent"]
+  lab -->|ask or llm| cli["Terminal assistant<br/>Agent profiles"]
+  lab -->|monitoring| host["Host collector<br/>monitor.py"]
+
+  ctl -->|schedules| worker["Slurm worker<br/>RTX 4070 · 12 GB"]
+  worker --> cuda["CUDA jobs"]
+  worker -.->|Pyxis + Enroot| model["vLLM job<br/>Qwen3 on GPU"]
+  box -.->|private relay| tunnel["kubectl tunnel<br/>127.0.0.1:18000"]
+  cli -.->|--backend vllm| tunnel
+  tunnel -.-> model
+  cli -->|default| desk["Private desk<br/>Ollama · Qwen3 on CPU"]
+  host -->|chat snapshot| desk
+  desk -->|serves| browser["Browser dashboard<br/>127.0.0.1:8787"]
+  host -.->|metrics| prom["Prometheus"]
+  prom -.->|data source| graphs["Grafana"]
+
+  classDef entry fill:#173552,stroke:#5586ae,color:#fff
+  classDef gpu fill:#dcfce7,stroke:#168357,color:#134e36
+  classDef chat fill:#e0efff,stroke:#377db4,color:#113a60
+  classDef agent fill:#f0e9ff,stroke:#8460ba,color:#46287a
+  classDef data fill:#fff1cd,stroke:#b47a10,color:#633901
+  class lab entry
+  class ctl,worker,cuda,model gpu
+  class cli,desk,browser chat
+  class box,tunnel agent
+  class host,prom,graphs data
 ```
+
+[GPU scheduling and storage](docs/architecture.md#gpu-scheduling-and-storage) · [Models and agents](docs/architecture.md#models-and-agents) · [Monitoring and audit](docs/architecture.md#monitoring-and-audit)
+
+The terminal and sandbox share the same [vLLM job](docs/nemoclaw.md). It holds the GPU for up to 90 minutes. [NVIDIA Run:ai](docs/runai.md) is a separate scheduling experiment that requires releasing the card from Slurm first.
 
 K3s owns pod placement. The NVIDIA Container Toolkit makes the host driver accessible to the NVIDIA runtime, and the NVIDIA device plugin advertises one GPU. Slinky's operator manages the Slurm controller, REST component and a single worker. The worker requests one nvidia.com/gpu, and Slurm schedules it as one GRES. Jobs use `-p gpu --gres=gpu:1`. Users retain sinfo, squeue, srun and sbatch semantics.
 

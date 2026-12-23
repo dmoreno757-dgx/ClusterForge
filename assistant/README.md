@@ -38,6 +38,20 @@ ollama pull qwen3:4b-instruct-2507-q4_K_M
 
 For a different installed model, add `--model MODEL_TAG`. The direct Ollama request asks for CPU inference. Host backends default to `--context none`. To include real lab data, run on the enrolled host with `--context live`. An SSH session into that host can also use the default desk. No cluster is required on the laptop.
 
+## Optional vLLM and OpenShell
+
+Follow the [Omarchy setup and shutdown guide](../docs/nemoclaw.md) to start the Slurm job and leave `./lab vllm connect` running on the workstation. Then use a second terminal.
+
+```bash
+./lab vllm check
+./lab llm --backend vllm
+./lab ask --backend vllm --agent queue --context demo "Why is this job waiting?"
+```
+
+The vLLM backend uses `clusterforge-qwen` on `127.0.0.1:18000` and defaults to no live evidence. It supports personal profiles and optional metadata tracing. The CPU desk remains the default.
+
+After the optional NemoClaw setup, `./lab nemo ask "Reply with a short greeting."` invokes OpenClaw inside OpenShell. This separate agent can retain history and use sandbox tools. It has no ClusterForge evidence readers or CLI tracing.
+
 ## Optional NVIDIA NeMo Switchyard
 
 Use an isolated local evaluation environment with [Switchyard's server](https://docs.nvidia.com/nemo/switchyard/reference/runner-configuration-toml) and an Ollama instance you control. [The example TOML](../config/switchyard.toml) maps `clusterforge` and `quick` to two local models via [Ollama's compatible endpoint](https://docs.ollama.com/api/openai-compatibility). Edit the target IDs to match `ollama list` or pull both models first. Serve the router on loopback in a separate terminal.
@@ -59,7 +73,7 @@ Compare latency and whether each answer distinguishes Slurm ownership from memor
 
 ## Audit and optional LangSmith tracing
 
-Every CLI turn and preview that reaches evidence collection writes a JSON line to `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-hpc/agent-audit.jsonl`. It includes a run ID, timestamps, profile name, backend, context, reader names and outcome. Treat names as metadata and avoid secrets in them. No prompt, response, raw evidence or API key goes in this file. Rotate it according to your retention needs. It is editable by its owner and covers only the new CLI, excluding setup errors, browser chat, shell commands and direct Kubernetes activity.
+Every `./lab ask` or `./lab llm` turn and preview that reaches evidence collection writes a JSON line to `${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-hpc/agent-audit.jsonl`. It includes a run ID, timestamps, profile name, backend, context, reader names and outcome. Treat names as metadata and avoid secrets in them. No prompt, response, raw evidence or API key goes in this file. Rotate it according to your retention needs. It is editable by its owner and excludes setup errors, browser chat, `./lab nemo`, shell commands and direct Kubernetes activity.
 
 For optional [LangSmith tracing](https://reference.langchain.com/python/langsmith/client/Client/create_run), use a virtual environment with `python3 -m pip install langsmith` and set `LANGSMITH_API_KEY` through your secret manager. Verify the SDK destination and workspace first. Only `--langsmith` requests an export.
 

@@ -1,0 +1,39 @@
+# Render with ./lab nemo config. Keep the deployment UID for future applies.
+apiVersion: nemoclaw.nvidia.com/v1alpha1
+kind: NemoClawConfig
+metadata:
+  name: clusterforge
+  uid: $uid
+spec:
+  gateway:
+    management: managed
+    target:
+      docker:
+        engine: $engine
+        networkCIDR: $network
+  inferenceProviders:
+    local-vllm:
+      provider: openai
+      api: openai-completions
+      endpoint: $endpoint
+      credential:
+        env: FORGE_INFERENCE_KEY
+  sandboxes:
+    assistant:
+      cpu: "2"
+      memory: "4Gi"
+      image:
+        ref: $image
+      harness:
+        kind: nvidia.fabric.openclaw
+      network:
+        tier: isolated
+      agent:
+        name: main
+        inference:
+          routes:
+            - name: primary
+              providerRef: local-vllm
+              overrides:
+                model: $model
+                maxTokens: 1024

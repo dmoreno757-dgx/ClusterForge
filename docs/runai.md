@@ -2,6 +2,27 @@
 
 The [recorded workstation](../README.md#verified-run-on-an-rtx-4070) has one GeForce RTX 4070 with 12 GB VRAM. NVIDIA's [MIG hardware list](https://docs.nvidia.com/datacenter/tesla/mig-user-guide/latest/supported-gpus.html) excludes this card. A driver update cannot enable hardware partitions. [Ollama supports the RTX 4070](https://docs.ollama.com/gpu) for CUDA inference. Both examples here request **one whole GPU** and need no MIG configuration.
 
+The [workload renderer](../examples/workload.py) prints a file for the scheduler you choose. Review it before submitting. **Use one route at a time** on this workstation. Both examples below run a single Ollama prompt. For interactive vLLM, see the [model routing diagram](architecture.md#models-and-agents).
+
+```mermaid
+flowchart TB
+  accTitle: Choose one scheduler for a one-prompt GPU job
+  accDescr: The renderer can produce a Slurm batch script or a Kubernetes Job. Each requires a separate submission. The Run:ai project can use the card only after the Slurm worker releases it.
+  render["./lab workload<br/>One Ollama prompt"] -->|slurm| script["Slurm batch script"]
+  render -.->|runai| job["Kubernetes Job manifest"]
+  script -->|sbatch| slurm["K3s · Slinky worker<br/>Pyxis + Enroot"]
+  job -.->|kubectl create| runai["Separate Run:ai project<br/>runai-scheduler"]
+  slurm -->|Ollama| gpu["One RTX 4070<br/>One scheduler at a time"]
+  runai -.->|Ollama| gpu
+
+  classDef base fill:#e0efff,stroke:#377db4,color:#113a60
+  classDef other fill:#f0e9ff,stroke:#8460ba,color:#46287a
+  classDef card fill:#dcfce7,stroke:#168357,color:#134e36
+  class render,script,slurm base
+  class job,runai other
+  class gpu card
+```
+
 ## Try the model with the current lab
 
 Run the following in ClusterForge on the Omarchy host. The first command confirms the card and reports the MIG mode, typically `N/A` on the 4070. The second command prints a script for review without submitting anything.

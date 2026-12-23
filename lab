@@ -237,6 +237,8 @@ cat <<'HELP'
 ./lab cuda               Compile, schedule and verify a small CUDA kernel
 ./lab burn [SECONDS]     Run sustained CUDA work for 1–600 seconds (default 60)
 ./lab workload TYPE      Render training for slurm or runai. Add --model [TAG] for GPU inference
+./lab vllm [ACTION]      start a Slurm model server, connect a tunnel or check readiness
+./lab nemo --help        Optional NemoClaw and OpenShell sandbox using that server
 ./lab slurm sinfo        Run a Slurm client command in the controller (operator only)
 ./lab submit FILE        Send a batch script to sbatch
 ./lab result JOB_ID      Read /work/gpu-JOB_ID.out for the sample
@@ -260,6 +262,31 @@ case "$cmd" in
   agents|ask|llm)
     cd "$here"
     exec python3 -B -m assistant.cli "$cmd" "$@" ;;
+  nemo)
+    cd "$here"
+    exec python3 -B -m assistant.nemo "$@" ;;
+  vllm)
+    (( $# <= 1 )) || fail 'Use ./lab vllm start, connect or check.'
+    case "${1:-help}" in
+      help|-h|--help)
+        echo 'Run ./lab vllm start with the Pyxis worker, then ./lab result JOB_ID.'
+        echo 'When ready, leave ./lab vllm connect running. In another terminal run ./lab vllm check.'
+        echo 'Stop with ./lab slurm scancel JOB_ID. See docs/nemoclaw.md.' ;;
+      start)
+        check_cluster
+        image=$(k -n slurm get pod slurm-worker-gpu-0 -o 'jsonpath={.spec.containers[?(@.name=="slurmd")].image}')
+        [[ $image == */slurmd-pyxis:* || $image == */slurmd-pyxis@* ]] ||
+          fail 'Enable the optional Pyxis worker first. See README section 4.'
+        sl sbatch < "$here/examples/vllm.sbatch" ;;
+      connect)
+        check_cluster
+        exec kubectl --kubeconfig "$KUBECONFIG" -n slurm port-forward --address 127.0.0.1 \
+          pod/slurm-worker-gpu-0 18000:18000 ;;
+      check)
+        cd "$here"
+        exec python3 -B -m assistant.vllm ;;
+      *) fail 'Use ./lab vllm start, connect or check.' ;;
+    esac ;;
   workload) exec python3 -B "$here/examples/workload.py" "$@" ;;
   check) check_cluster ;;
   metrics)

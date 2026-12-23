@@ -132,6 +132,20 @@ class Terminal(unittest.TestCase):
             self.assertEqual(json.loads(req.data)["model"], "quick")
         self.assertIsNone(desk.NoRedirect().redirect_request("https://elsewhere.invalid"))
 
+    def test_vllm_chat_defaults_and_audit(self):
+        with patch.object(sys, "argv", ["cli", "ask", "--backend", "vllm", "private question"]), \
+                patch.object(desk.LOCAL, "open") as send, patch.object(cli.subprocess, "run") as run:
+            send.return_value.__enter__.return_value.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
+            cli.main()
+            run.assert_not_called()
+            request = send.call_args.args[0]
+            self.assertEqual(request.full_url, "http://127.0.0.1:18000/v1/chat/completions")
+            self.assertEqual(json.loads(request.data)["model"], "clusterforge-qwen")
+        record = (self.state / "agent-audit.jsonl").read_text()
+        self.assertNotIn("private question", record)
+        self.assertEqual(json.loads(record)["backend"], "vllm")
+        self.assertEqual(json.loads(record)["context"], "none")
+
     def test_stdin_to_host_ollama(self):
         with patch.object(sys, "argv", ["cli", "ask", "--backend", "ollama", "--model", "local", "-"]), \
                 patch.object(sys, "stdin", io.StringIO("Explain GRES\n")), \

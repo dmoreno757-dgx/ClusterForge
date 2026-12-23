@@ -10,7 +10,7 @@ import sys
 import uuid
 from urllib.request import Request
 
-from assistant import agents, desk
+from assistant import agents, desk, vllm
 import monitor
 
 LAB = Path(__file__).resolve().parents[1] / "lab"
@@ -42,9 +42,11 @@ def complete(args, messages):
         return result.stdout
     if args.backend == "ollama":
         return desk.infer(messages, model=args.model or desk.MODEL)
-    body = {"model": args.model or "clusterforge", "messages": messages,
+    url, model = ((vllm.URL + "/chat/completions", vllm.MODEL) if args.backend == "vllm"
+                  else (ROUTER, "clusterforge"))
+    body = {"model": args.model or model, "messages": messages,
             "max_tokens": 460, "temperature": 0.2, "stream": False}
-    request = Request(ROUTER, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    request = Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     with desk.LOCAL.open(request, timeout=230) as response:
         return json.load(response)["choices"][0]["message"]["content"]
 
@@ -88,6 +90,7 @@ def turn(args, profile, history, question):
             answer = plain(complete(args, messages_for(profile, evidence, history, question)))
         except (OSError, IndexError, KeyError, AttributeError, TypeError, json.JSONDecodeError) as error:
             service = {"ollama": "Ollama on 127.0.0.1:11434 and the installed model",
+                       "vllm": "./lab vllm check and the running Slurm job",
                        "desk": "the deployed desk and ./lab status",
                        "switchyard": "Switchyard on 127.0.0.1:4000 and its route"}
             raise ValueError("Inference failed. Check " + service[args.backend] + ".") from error
@@ -113,7 +116,7 @@ def turn(args, profile, history, question):
 def chat(args):
     profile = agents.load(args.agent)
     if args.model and (args.backend == "desk" or not re.fullmatch(r"[\w./:-]{1,128}", args.model)):
-        raise ValueError("--model accepts a host Ollama model or Switchyard route only.")
+        raise ValueError("--model accepts a host Ollama model, vLLM model or Switchyard route.")
     if args.langsmith and (args.preview or not os.environ.get("LANGSMITH_API_KEY")):
         raise ValueError("--langsmith requires LANGSMITH_API_KEY and a model request.")
     if args.context is None:
@@ -167,8 +170,8 @@ def main():
         command.add_argument("--agent", default="lab")
         command.add_argument("--context", choices=("live", "none", "demo"),
                              help="default live on desk, none on host backends")
-        command.add_argument("--backend", choices=("desk", "ollama", "switchyard"), default="desk")
-        command.add_argument("--model", help="host Ollama model or Switchyard route")
+        command.add_argument("--backend", choices=("desk", "ollama", "switchyard", "vllm"), default="desk")
+        command.add_argument("--model", help="host Ollama model, vLLM model or Switchyard route")
         command.add_argument("--langsmith", action="store_true", help="export metadata to LangSmith")
         if name == "ask":
             command.add_argument("--preview", action="store_true", help="show evidence without inference")

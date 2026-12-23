@@ -29,7 +29,8 @@ one schedulable GPU, a limit of 8 logical CPUs and 12 GiB system RAM including d
 MaxTime is two hours. The host has 32 GB RAM, 24 CPU cores and a nominal 12 GB GPU.
 The desktop shares VRAM. Free VRAM is a measurement, not an allocation guarantee.
 Only slurm_gpus_allocated reports Slurm GPU ownership. If it is 1 the GPU is fully allocated.
-The model runs on CPU. GPU jobs can queue even with free VRAM if a job owns the GPU.
+The default desk uses CPU. Optional vLLM jobs reserve the GPU through Slurm.
+GPU jobs can queue even with free VRAM if a job owns the GPU.
 Example from the host: ./lab slurm srun -p gpu --gres=gpu:1 -t 00:02:00 --chdir=/tmp nvidia-smi
 The only queue diagnostic examples to give are ./lab slurm squeue and ./lab slurm sinfo -N.
 Do not supply unverified shell flags or estimates. Use plain text and short paragraphs. Submit via ./lab submit examples/gpu.sbatch.

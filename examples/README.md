@@ -15,6 +15,8 @@ Compare the graph with the [sleeping GPU experiment](../README.md#run-the-two-jo
 
 ## Model inference
 
+For interactive GPU chat, [run vLLM through Slurm](../docs/nemoclaw.md). `./lab vllm start` submits [vllm.sbatch](vllm.sbatch) to the Pyxis worker. The same model can serve the optional NemoClaw agent in OpenShell.
+
 Use `./lab workload slurm --model` or `./lab workload runai --namespace runai-lab --model` to preview a one-prompt GPU job using Ollama. [The RTX 4070 guide](../docs/runai.md) covers Pyxis, Run:ai prerequisites, releasing the GPU and checking the result. Each scheduler needs exclusive use of the one GPU during its experiment.
 
 ## Compare schedulers
